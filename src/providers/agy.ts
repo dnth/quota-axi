@@ -692,6 +692,13 @@ function normalizeQuotaSummaryGroup(raw: unknown): QuotaWindow[] {
     .filter((window): window is QuotaWindow => Boolean(window));
 }
 
+function agyResetTime(data: Record<string, unknown>): string | undefined {
+  const reset =
+    parseEpochOrIso(data.resetTime) ?? parseEpochOrIso(data.reset_time);
+  // Antigravity uses the Unix epoch as an inactive-window sentinel.
+  return reset !== undefined && Date.parse(reset) <= 0 ? undefined : reset;
+}
+
 function normalizeQuotaSummaryBucket(
   groupName: string,
   raw: unknown,
@@ -708,12 +715,12 @@ function normalizeQuotaSummaryBucket(
   const windowKind = agyWindowKind(bucket);
   const group = agyWindowGroup(groupName, bucketId);
   const label = `${group.label} ${windowKind.label}`;
+  const resetsAt = agyResetTime(bucket);
   const result: QuotaWindow = {
     id: `${group.id}_${windowKind.id}`,
     label,
     kind: windowKind.kind,
-    resetsAt:
-      parseEpochOrIso(bucket.resetTime) ?? parseEpochOrIso(bucket.reset_time),
+    ...(resetsAt !== undefined ? { resetsAt } : {}),
     resetText: stringValue(bucket.description),
   };
   if (windowKind.windowSeconds !== undefined) {
@@ -750,13 +757,12 @@ function normalizeModelConfigWindow(raw: unknown): QuotaWindow | undefined {
     (label ? slugify(label) : undefined);
   if (!label || !modelId || !quotaInfo) return undefined;
   const remaining = remainingFraction(quotaInfo);
+  const resetsAt = agyResetTime(quotaInfo);
   const result: QuotaWindow = {
     id: `model:${slugify(modelId)}`,
     label,
     kind: "model",
-    resetsAt:
-      parseEpochOrIso(quotaInfo.resetTime) ??
-      parseEpochOrIso(quotaInfo.reset_time),
+    ...(resetsAt !== undefined ? { resetsAt } : {}),
   };
   if (remaining !== undefined) {
     const percentUsed = clampPercent((1 - clampFraction(remaining)) * 100);

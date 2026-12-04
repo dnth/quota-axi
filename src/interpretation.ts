@@ -13,37 +13,30 @@ import type {
   QuotaWindow,
 } from "./types.js";
 
-export function markAgyStaleIfExpiredReset(
-  provider: ProviderQuota,
-  nowMs = Date.now(),
-): ProviderQuota {
-  const hasExpired = provider.windows.some((w) => {
-    if (!w.resetsAt) return false;
-    const ms = Date.parse(w.resetsAt);
-    return Number.isFinite(ms) && ms <= nowMs;
-  });
-  if (
-    hasExpired &&
-    (!provider.state.stale || provider.state.status !== "stale")
-  ) {
-    return {
-      ...provider,
-      state: {
-        ...provider.state,
-        status: "stale",
-        stale: true,
-      },
-    };
+function agyReadingExpired(windows: QuotaWindow[], nowMs: number): boolean {
+  let hasExpired = false;
+  for (const { resetsAt } of windows) {
+    if (resetsAt === undefined) continue;
+    const resetMs = Date.parse(resetsAt);
+    if (resetMs > nowMs) return false;
+    if (resetMs <= nowMs) hasExpired = true;
   }
-  return provider;
+  return hasExpired;
 }
 
 export function withQuotaSemantics(
   provider: ProviderQuota,
   generatedAt: string,
 ): ProviderQuota {
-  if (provider.provider === "agy") {
-    provider = markAgyStaleIfExpiredReset(provider, Date.parse(generatedAt));
+  if (
+    provider.provider === "agy" &&
+    provider.state.status === "fresh" &&
+    agyReadingExpired(provider.windows, Date.parse(generatedAt))
+  ) {
+    provider = {
+      ...provider,
+      state: { ...provider.state, status: "stale", stale: true },
+    };
   }
   const windows = provider.windows.map((window) => ({
     ...window,
@@ -990,11 +983,11 @@ function agySemantics(
   const unresolved = windows.filter((window) => !resolved.has(window));
   const effectiveAvailability: EffectiveAvailability[] = [];
   if (gemini.length > 0) {
-    effectiveAvailability.push(availability("gemini", gemini, generatedAt));
+    effectiveAvailability.push(agyAvailability("gemini", gemini, generatedAt));
   }
   if (claudeGpt.length > 0) {
     effectiveAvailability.push(
-      availability("claude_gpt", claudeGpt, generatedAt),
+      agyAvailability("claude_gpt", claudeGpt, generatedAt),
     );
   }
   if (unresolved.length > 0) {
@@ -1010,6 +1003,24 @@ function agySemantics(
     effectiveAvailability,
     "Antigravity groups Gemini windows separately from Claude/GPT windows. Within a group, the weekly and 5-hour windows jointly bound that group, so that group's effective remaining percentage is the minimum across the named windows.",
   );
+}
+
+function agyAvailability(
+  scope: string,
+  windows: QuotaWindow[],
+  generatedAt: string,
+): EffectiveAvailability {
+  const nowMs = Date.parse(generatedAt);
+  // An expired bound cannot establish headroom or exhaustion for its scope.
+  // Keep the live windows' own pace, including other windows in this scope.
+  if (
+    windows.some(
+      ({ resetsAt }) => resetsAt !== undefined && Date.parse(resetsAt) <= nowMs,
+    )
+  ) {
+    return unresolvedAvailability(scope, windows, []);
+  }
+  return availability(scope, windows, generatedAt);
 }
 
 function unknownSemantics(

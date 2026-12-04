@@ -15,6 +15,7 @@ import {
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { decode } from "@toon-format/toon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   currentUserProcessListArgs,
@@ -35,6 +36,7 @@ import {
   type AgyProbeRuntime,
 } from "../../src/providers/agy.js";
 import { withQuotaSemantics } from "../../src/interpretation.js";
+import { quotaJsonReport, renderQuotaToon } from "../../src/render.js";
 import type { ProviderQuota } from "../../src/types.js";
 
 const originalXdgCacheHome = process.env.XDG_CACHE_HOME;
@@ -115,6 +117,96 @@ describe("Antigravity quota parsing", () => {
     expect(
       result?.windows.map(({ id, windowSeconds }) => [id, windowSeconds]),
     ).toEqual(EXPECTED_WINDOW_SECONDS);
+  });
+
+  it.each([0, -1, "1969-12-31T23:59:59Z"])(
+    "keeps model quota but omits the inactive reset %s",
+    (resetTime) => {
+      expect(
+        normalizeAgyUserStatus({
+          clientModelConfigs: [
+            {
+              label: "Gemini",
+              quotaInfo: { remainingFraction: 1, resetTime },
+            },
+          ],
+        })?.windows,
+      ).toEqual([
+        {
+          id: "model:gemini",
+          label: "Gemini",
+          kind: "model",
+          percentUsed: 0,
+          percentRemaining: 100,
+        },
+      ]);
+    },
+  );
+
+  it("keeps both agy scopes measurable when the CLI reports an epoch-zero idle bucket", async () => {
+    const generatedAt = "2026-12-04T02:21:21.111Z";
+    const fetched = await fetchQuotaWithRuntime(
+      runtimeWith({ cliQuota: JSON.stringify(fixture("cli-quota-idle.json")) }),
+    );
+    const provider = withQuotaSemantics(fetched, generatedAt);
+    const response = {
+      generatedAt,
+      schemaVersion: 5 as const,
+      providers: [provider],
+    };
+
+    expect(provider.state).toMatchObject({ status: "fresh", stale: false });
+    const [report] = renderQuotaToon(response, "quota-axi", false).split(
+      "\nhelp[",
+      1,
+    );
+    expect(decode(report ?? "")).toMatchObject({
+      quota: [
+        {
+          provider: "agy",
+          scope: "gemini",
+          effectivePercentRemaining: 81,
+          runway: "through_reset",
+        },
+        {
+          provider: "agy",
+          scope: "claude_gpt",
+          effectivePercentRemaining: 99,
+          runway: "through_reset",
+        },
+      ],
+      attention: [],
+    });
+
+    const full = quotaJsonReport(response, true);
+    expect(full.providers[0]?.windows).toMatchObject([
+      {
+        id: "gemini_5h",
+        resetsAt: "2026-12-04T04:49:10.000Z",
+        windowSeconds: 18_000,
+        pace: { status: "behind", cycleSeconds: 18_000 },
+      },
+      {
+        id: "gemini_weekly",
+        resetsAt: "2026-12-09T06:02:13.000Z",
+        windowSeconds: 604_800,
+        pace: { status: "behind", cycleSeconds: 604_800 },
+      },
+      {
+        id: "claude_gpt_5h",
+        kind: "session",
+        percentRemaining: 100,
+        windowSeconds: 18_000,
+        pace: { status: "unknown", reason: "missing_cycle" },
+      },
+      {
+        id: "claude_gpt_weekly",
+        resetsAt: "2026-12-09T06:20:22.000Z",
+        windowSeconds: 604_800,
+        pace: { status: "behind", cycleSeconds: 604_800 },
+      },
+    ]);
+    expect(full.providers[0]?.windows[2]).not.toHaveProperty("resetsAt");
   });
 
   it("normalizes the Antigravity CLI 1.2.2 quota summary shape", () => {
@@ -1026,23 +1118,13 @@ exec node "$0-cli.js" "$@"
     ]);
   });
 
-  it("marks reading stale when resetsAt is in the past", async () => {
-    const nowIso = "2026-09-15T12:00:00.000Z";
-    const pastReset = new Date(Date.parse(nowIso) - 60_000).toISOString();
-    const quotaData = fixture("cli-quota.json") as {
-      command: {
-        data: {
-          groups: Array<{ buckets: Array<{ reset_time?: string }> }>;
-        };
-      };
-    };
-    const modified = JSON.parse(JSON.stringify(quotaData));
-    modified.command.data.groups[0].buckets[0].reset_time = pastReset;
+  it("marks the CLI reading stale when every real reset has passed", async () => {
+    const nowIso = "2026-09-18T01:34:53.000Z";
 
     const fetched = await fetchQuotaWithRuntime(
       runtimeWith({
         ps: "",
-        cliQuota: JSON.stringify(modified),
+        cliQuota: JSON.stringify(fixture("cli-quota.json")),
       }),
     );
     expect(fetched.state.status).toBe("fresh");
@@ -1051,6 +1133,10 @@ exec node "$0-cli.js" "$@"
 
     expect(result.state.status).toBe("stale");
     expect(result.state.stale).toBe(true);
+    expect(result.quotaSemantics?.effectiveAvailability).toMatchObject([
+      { scope: "gemini", status: "unknown", runway: { status: "unknown" } },
+      { scope: "claude_gpt", status: "unknown", runway: { status: "unknown" } },
+    ]);
   });
 });
 
