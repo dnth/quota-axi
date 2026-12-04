@@ -1013,14 +1013,22 @@ function agyAvailability(
   const nowMs = Date.parse(generatedAt);
   // An expired bound cannot establish headroom or exhaustion for its scope.
   // Keep the live windows' own pace, including other windows in this scope.
-  if (
-    windows.some(
+  const expiredWindowIds = windows
+    .filter(
       ({ resetsAt }) => resetsAt !== undefined && Date.parse(resetsAt) <= nowMs,
     )
-  ) {
-    return unresolvedAvailability(scope, windows, []);
+    .map(({ id }) => id);
+  if (expiredWindowIds.length === 0) {
+    return availability(scope, windows, generatedAt);
   }
-  return availability(scope, windows, generatedAt);
+  return {
+    scope,
+    status: "unknown",
+    boundedBy: windows.map(({ id }) => id),
+    pace: summarizeEffectivePace(windows),
+    runway: { status: "unknown", unmeasurableWindowIds: expiredWindowIds },
+    selection: { status: "unknown", unmeasurableWindowIds: expiredWindowIds },
+  };
 }
 
 function unknownSemantics(

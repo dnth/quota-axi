@@ -1459,8 +1459,15 @@ describe("per-scope selection signal", () => {
       {
         scope: "gemini",
         status: "unknown",
-        runway: { status: "unknown" },
-        selection: { status: "unknown" },
+        boundedBy: ["gemini_5h", "gemini_weekly"],
+        runway: {
+          status: "unknown",
+          unmeasurableWindowIds: ["gemini_5h"],
+        },
+        selection: {
+          status: "unknown",
+          unmeasurableWindowIds: ["gemini_5h"],
+        },
       },
       {
         scope: "claude_gpt",
