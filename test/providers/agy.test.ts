@@ -129,6 +129,7 @@ describe("Antigravity quota parsing", () => {
               label: "Gemini",
               quotaInfo: { remainingFraction: 1, resetTime },
             },
+            { label: "Claude", quotaInfo: { resetTime } },
           ],
         })?.windows,
       ).toEqual([
@@ -139,6 +140,7 @@ describe("Antigravity quota parsing", () => {
           percentUsed: 0,
           percentRemaining: 100,
         },
+        { id: "model:claude", label: "Claude", kind: "model" },
       ]);
     },
   );
@@ -207,6 +209,56 @@ describe("Antigravity quota parsing", () => {
       },
     ]);
     expect(full.providers[0]?.windows[2]).not.toHaveProperty("resetsAt");
+  });
+
+  it("keeps an epoch-only CLI bucket as an unmeasurable scope bound", async () => {
+    const cliQuota = JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                {
+                  id: "3p-5h",
+                  window: "5h",
+                  reset_time: "1970-01-01T00:00:00Z",
+                },
+                {
+                  id: "3p-weekly",
+                  window: "weekly",
+                  remaining_fraction: 0.99,
+                  reset_time: "2026-12-09T06:20:22Z",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const fetched = await fetchQuotaWithRuntime(runtimeWith({ cliQuota }));
+    const provider = withQuotaSemantics(fetched, "2026-12-04T02:21:21.111Z");
+
+    expect(provider.state).toMatchObject({ status: "fresh", stale: false });
+    expect(provider.windows[0]).toMatchObject({
+      id: "claude_gpt_5h",
+      kind: "session",
+      windowSeconds: 18_000,
+      pace: { status: "unknown", reason: "missing_usage" },
+    });
+    expect(provider.windows[0]).not.toHaveProperty("resetsAt");
+    expect(provider.windows[0]).not.toHaveProperty("percentRemaining");
+    const scope = provider.quotaSemantics?.effectiveAvailability[0];
+    expect(scope).toMatchObject({
+      scope: "claude_gpt",
+      status: "unknown",
+      boundedBy: ["claude_gpt_5h", "claude_gpt_weekly"],
+      runway: { status: "unknown", unmeasurableWindowIds: ["claude_gpt_5h"] },
+      selection: { status: "unknown", unmeasurableWindowIds: ["claude_gpt_5h"] },
+    });
+    expect(scope).not.toHaveProperty("effectivePercentRemaining");
   });
 
   it("reports a near-reset agy weekly bound as a selection-only blocker", async () => {
