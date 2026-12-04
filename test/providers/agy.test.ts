@@ -209,6 +209,30 @@ describe("Antigravity quota parsing", () => {
     expect(full.providers[0]?.windows[2]).not.toHaveProperty("resetsAt");
   });
 
+  it("reports a near-reset agy weekly bound as a selection-only blocker", async () => {
+    const generatedAt = "2026-09-18T01:34:23Z";
+    const fetched = await fetchQuotaWithRuntime(
+      runtimeWith({ cliQuota: JSON.stringify(fixture("cli-quota.json")) }),
+    );
+    const provider = withQuotaSemantics(fetched, generatedAt);
+
+    expect(provider.state).toMatchObject({ status: "fresh", stale: false });
+    expect(provider.quotaSemantics?.effectiveAvailability).toContainEqual(
+      expect.objectContaining({
+        scope: "claude_gpt",
+        status: "unknown",
+        runway: {
+          status: "unknown",
+          unmeasurableWindowIds: ["claude_gpt_5h"],
+        },
+        selection: {
+          status: "unknown",
+          unmeasurableWindowIds: ["claude_gpt_5h", "claude_gpt_weekly"],
+        },
+      }),
+    );
+  });
+
   it("normalizes the Antigravity CLI 1.2.2 quota summary shape", () => {
     const result = normalizeAgyQuotaSummary(
       fixture("quota-summary-v1.2.2.json"),

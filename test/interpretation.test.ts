@@ -1479,6 +1479,37 @@ describe("per-scope selection signal", () => {
     expect(availability?.[0]).not.toHaveProperty("effectivePercentRemaining");
   });
 
+  it("reports a live agy bound with missing usage alongside an expired zero", () => {
+    const agy = provider("agy", [
+      window("gemini_5h", "session", 0, {
+        windowSeconds: FIVE_HOURS_SECONDS,
+        resetsAt: offsetFromGeneratedAt(-1),
+      }),
+      {
+        id: "gemini_weekly",
+        label: "Gemini weekly",
+        kind: "weekly",
+        windowSeconds: WEEK_SECONDS,
+        resetsAt: after(3 * DAY_SECONDS),
+      },
+    ]);
+
+    const result = withQuotaSemantics(agy, GENERATED_AT);
+    expect(result.windows[0]?.percentRemaining).toBe(0);
+    expect(result.quotaSemantics?.effectiveAvailability[0]).toMatchObject({
+      scope: "gemini",
+      status: "unknown",
+      runway: {
+        status: "unknown",
+        unmeasurableWindowIds: ["gemini_5h", "gemini_weekly"],
+      },
+      selection: {
+        status: "unknown",
+        unmeasurableWindowIds: ["gemini_5h", "gemini_weekly"],
+      },
+    });
+  });
+
   it("bounds Higgsfield credits at included_credits and does not invent a model lane", () => {
     const result = withQuotaSemantics(
       provider("higgsfield", [window("credits", "credits", 99)]),

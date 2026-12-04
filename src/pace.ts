@@ -107,6 +107,7 @@ export function computeWindowPace(
 export function computeEffectiveRunway(
   windows: QuotaWindow[],
   generatedAt: string,
+  blockedWindows?: ReadonlySet<QuotaWindow>,
 ): EffectiveRunway {
   const generatedAtMs = Date.parse(generatedAt);
 
@@ -114,7 +115,7 @@ export function computeEffectiveRunway(
     (window) => finiteNumber(window.percentRemaining) === 0,
   );
 
-  if (exhausted) {
+  if (exhausted && !blockedWindows) {
     return {
       status: "exhausted_now",
       usableRunwaySeconds: 0,
@@ -155,7 +156,12 @@ export function computeEffectiveRunway(
   let lowestConfidence: EffectiveRunway["projectionConfidence"] = "established";
 
   for (const window of windows) {
+    if (blockedWindows?.has(window)) {
+      unmeasurableWindowIds.push(window.id);
+      continue;
+    }
     const remaining = finiteNumber(window.percentRemaining);
+    if (blockedWindows && remaining === 0) continue;
     const pace = window.pace;
     const resetsAt = resolveResetsAtOutcome(window.resetsAt);
 
