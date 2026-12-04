@@ -692,6 +692,16 @@ function normalizeQuotaSummaryGroup(raw: unknown): QuotaWindow[] {
     .filter((window): window is QuotaWindow => Boolean(window));
 }
 
+function agyResetFields(
+  data: Record<string, unknown>,
+): Pick<QuotaWindow, "resetsAt"> | undefined {
+  const reset =
+    parseEpochOrIso(data.resetTime) ?? parseEpochOrIso(data.reset_time);
+  if (reset === undefined) return undefined;
+  // Antigravity uses the Unix epoch as an inactive-window sentinel.
+  return Date.parse(reset) <= 0 ? {} : { resetsAt: reset };
+}
+
 function normalizeQuotaSummaryBucket(
   groupName: string,
   raw: unknown,
@@ -708,12 +718,12 @@ function normalizeQuotaSummaryBucket(
   const windowKind = agyWindowKind(bucket);
   const group = agyWindowGroup(groupName, bucketId);
   const label = `${group.label} ${windowKind.label}`;
+  const resetFields = agyResetFields(bucket);
   const result: QuotaWindow = {
     id: `${group.id}_${windowKind.id}`,
     label,
     kind: windowKind.kind,
-    resetsAt:
-      parseEpochOrIso(bucket.resetTime) ?? parseEpochOrIso(bucket.reset_time),
+    ...resetFields,
     resetText: stringValue(bucket.description),
   };
   if (windowKind.windowSeconds !== undefined) {
@@ -725,7 +735,7 @@ function normalizeQuotaSummaryBucket(
     result.percentUsed = percentUsed;
     result.percentRemaining = percentRemaining(percentUsed);
   }
-  if (result.percentUsed === undefined && !result.resetsAt && !result.resetText)
+  if (result.percentUsed === undefined && !resetFields && !result.resetText)
     return undefined;
   return result;
 }
@@ -750,22 +760,19 @@ function normalizeModelConfigWindow(raw: unknown): QuotaWindow | undefined {
     (label ? slugify(label) : undefined);
   if (!label || !modelId || !quotaInfo) return undefined;
   const remaining = remainingFraction(quotaInfo);
+  const resetFields = agyResetFields(quotaInfo);
   const result: QuotaWindow = {
     id: `model:${slugify(modelId)}`,
     label,
     kind: "model",
-    resetsAt:
-      parseEpochOrIso(quotaInfo.resetTime) ??
-      parseEpochOrIso(quotaInfo.reset_time),
+    ...resetFields,
   };
   if (remaining !== undefined) {
     const percentUsed = clampPercent((1 - clampFraction(remaining)) * 100);
     result.percentUsed = percentUsed;
     result.percentRemaining = percentRemaining(percentUsed);
   }
-  return result.percentUsed === undefined && !result.resetsAt
-    ? undefined
-    : result;
+  return result.percentUsed === undefined && !resetFields ? undefined : result;
 }
 
 function quotaSummaryPayload(

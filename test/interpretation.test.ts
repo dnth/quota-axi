@@ -1431,22 +1431,83 @@ describe("per-scope selection signal", () => {
     ).toEqual({ status: "unknown", unmeasurableWindowIds: ["seven_day"] });
   });
 
-  it("marks agy reading stale when its resetsAt is in the past relative to generatedAt", () => {
+  it("withholds only the agy scope with a real expired bound", () => {
     const agy = provider("agy", [
-      window("gemini_5h", "session", 90, {
+      window("gemini_5h", "session", 0, {
         windowSeconds: FIVE_HOURS_SECONDS,
-        resetsAt: new Date(Date.parse(GENERATED_AT) - 1_000).toISOString(),
+        resetsAt: offsetFromGeneratedAt(-1),
       }),
       window("gemini_weekly", "weekly", 80, {
         windowSeconds: WEEK_SECONDS,
         resetsAt: after(3 * DAY_SECONDS),
       }),
+      window("claude_gpt_weekly", "weekly", 95, {
+        windowSeconds: WEEK_SECONDS,
+        resetsAt: offsetFromGeneratedAt(3 * DAY_SECONDS),
+      }),
     ]);
 
     const result = withQuotaSemantics(agy, GENERATED_AT);
-    expect(result.state.status).toBe("stale");
-    expect(result.state.stale).toBe(true);
-    expect(result.quotaSemantics?.status).toBe("unknown");
+    expect(result.state).toMatchObject({ status: "fresh", stale: false });
+    expect(result.windows).toMatchObject([
+      { id: "gemini_5h", pace: { status: "unknown", reason: "expired_reset" } },
+      { id: "gemini_weekly", pace: { status: "behind" } },
+      { id: "claude_gpt_weekly", pace: { status: "behind" } },
+    ]);
+    const availability = result.quotaSemantics?.effectiveAvailability;
+    expect(availability).toMatchObject([
+      {
+        scope: "gemini",
+        status: "unknown",
+        boundedBy: ["gemini_5h", "gemini_weekly"],
+        runway: {
+          status: "unknown",
+          unmeasurableWindowIds: ["gemini_5h"],
+        },
+        selection: {
+          status: "unknown",
+          unmeasurableWindowIds: ["gemini_5h"],
+        },
+      },
+      {
+        scope: "claude_gpt",
+        status: "known",
+        effectivePercentRemaining: 95,
+        runway: { status: "through_reset" },
+      },
+    ]);
+    expect(availability?.[0]).not.toHaveProperty("effectivePercentRemaining");
+  });
+
+  it("reports a live agy bound with missing usage alongside an expired zero", () => {
+    const agy = provider("agy", [
+      window("gemini_5h", "session", 0, {
+        windowSeconds: FIVE_HOURS_SECONDS,
+        resetsAt: offsetFromGeneratedAt(-1),
+      }),
+      {
+        id: "gemini_weekly",
+        label: "Gemini weekly",
+        kind: "weekly",
+        windowSeconds: WEEK_SECONDS,
+        resetsAt: after(3 * DAY_SECONDS),
+      },
+    ]);
+
+    const result = withQuotaSemantics(agy, GENERATED_AT);
+    expect(result.windows[0]?.percentRemaining).toBe(0);
+    expect(result.quotaSemantics?.effectiveAvailability[0]).toMatchObject({
+      scope: "gemini",
+      status: "unknown",
+      runway: {
+        status: "unknown",
+        unmeasurableWindowIds: ["gemini_5h", "gemini_weekly"],
+      },
+      selection: {
+        status: "unknown",
+        unmeasurableWindowIds: ["gemini_5h", "gemini_weekly"],
+      },
+    });
   });
 
   it("bounds Higgsfield credits at included_credits and does not invent a model lane", () => {
