@@ -66,6 +66,9 @@ delete process.env.QUOTA_AXI_SNAPSHOT;
 delete process.env.QUOTA_AXI_CLAUDE_PROFILES;
 // The same applies to a host that exports its Codex home list.
 delete process.env.QUOTA_AXI_CODEX_HOMES;
+// A host that opts OpenCode Go into Pi auth would read the developer's real
+// Pi store; Pi opt-in tests set the flag themselves.
+delete process.env.QUOTA_AXI_OPENCODE_GO_PI_AUTH;
 // Theme tests inject the OS probe and opt in themselves; never inherit a
 // system-theme request that would read the developer's appearance settings.
 delete process.env.QUOTA_AXI_THEME;

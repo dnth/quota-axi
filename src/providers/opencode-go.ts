@@ -16,6 +16,7 @@ import { usableLiteralSecret } from "../lib/secret.js";
 import type {
   AuthProviderReport,
   AuthSourceReport,
+  ProviderAccount,
   ProviderAdapter,
   ProviderQuota,
   ProviderStatus,
@@ -53,6 +54,15 @@ const DEADLINE_MS = 15_000;
 const FIVE_HOURS_SECONDS = 18_000;
 /** Plan-declared weekly cap: $30 per week. */
 const WEEK_SECONDS = 7 * 24 * 60 * 60;
+
+/** The primary lane key, and the sibling entries that carry extra subscriptions. */
+const PRIMARY_ENTRY = "opencode-go";
+/**
+ * `opencode-go-2`, `opencode-go-work`, ... Lowercase, because quota-axi's lane
+ * identity rule (`accountsFor`) accepts only `[a-z0-9:_-]` account keys.
+ */
+const SIBLING_ENTRY_PATTERN = /^opencode-go-[a-z0-9][a-z0-9_-]*$/;
+const NUMBERED_ENTRY_PATTERN = /^opencode-go-(\d+)$/;
 
 export type CredentialResolution =
   | { status: "available"; key: string; path: string }
@@ -257,9 +267,124 @@ export function createOpenCodeGoAdapter(
   return {
     id: "opencode-go",
     label: LABEL,
+    discoverAccounts: () => discoverOpenCodeGoAccounts(dependencies),
     fetchQuota: () => fetchQuota(dependencies),
     inspectAuth: () => inspectAuth(dependencies),
   };
+}
+
+/**
+ * Extra OpenCode Go subscriptions are sibling entries in the same store:
+ * `opencode-go-2`, `opencode-go-work`, ... beside the primary credential.
+ * The primary lane keeps the full legacy source chain (Pi when opted in, the
+ * OpenCode 2.x database, then `auth.json`'s `opencode-go` / `opencode` entry)
+ * and is left out only when every one of those sources is missing, so a lone
+ * renamed sibling still reports. Each sibling lane reads only its own entry.
+ * A sibling that repeats a key already used is dropped (one subscription is
+ * never two lanes), and a sibling with no usable key is skipped rather than
+ * failing the report. A store with no usable sibling keeps the legacy single
+ * lane.
+ */
+async function discoverOpenCodeGoAccounts(
+  dependencies: Dependencies,
+): Promise<ProviderAccount[] | undefined> {
+  if (
+    !dependencies.credentialSources.some(
+      ({ name }) => name === OPENCODE_GO_CREDENTIAL_SOURCE,
+    )
+  ) {
+    return undefined;
+  }
+  const path = opencodeGoAuthFilePath();
+  const result = readJsonFileResult(path);
+  if (result.status !== "success") return undefined;
+  const names = opencodeGoSiblingEntryNames(result.value);
+  if (names.length === 0) return undefined;
+  const primaryResolutions = await Promise.all(
+    dependencies.credentialSources.map(({ source }) => resolveSafely(source)),
+  );
+  const seenKeys = new Set<string>();
+  for (const resolution of primaryResolutions) {
+    if (resolution.status === "available") seenKeys.add(resolution.key);
+  }
+  const siblings: ProviderAccount[] = [];
+  for (const name of names) {
+    const resolution = extractNamedEntryCredential(result.value, path, name);
+    if (resolution.status !== "available") continue;
+    if (seenKeys.has(resolution.key)) continue;
+    seenKeys.add(resolution.key);
+    const laneDependencies: Dependencies = {
+      ...dependencies,
+      credentialSources: [
+        {
+          name: `${OPENCODE_GO_CREDENTIAL_SOURCE}#${name}`,
+          source: createJsonCredentialSource(
+            () => opencodeGoAuthFilePath(),
+            (value, filePath) =>
+              extractNamedEntryCredential(value, filePath, name),
+          ),
+        },
+      ],
+    };
+    siblings.push({
+      accountKey: name,
+      fetchQuota: () => fetchQuota(laneDependencies),
+      inspectAuth: () => inspectAuth(laneDependencies),
+    });
+  }
+  if (siblings.length === 0) return undefined;
+  const primaryPresent = primaryResolutions.some(
+    ({ status }) => status !== "missing",
+  );
+  return primaryPresent
+    ? [
+        {
+          accountKey: PRIMARY_ENTRY,
+          fetchQuota: () => fetchQuota(dependencies),
+          inspectAuth: () => inspectAuth(dependencies),
+        },
+        ...siblings,
+      ]
+    : siblings;
+}
+
+/** Sibling entry names, numbered ones first, then the rest in lexical order. */
+function opencodeGoSiblingEntryNames(value: unknown): string[] {
+  const root = objectValue(value);
+  if (!root) return [];
+  return Object.keys(root)
+    .filter((name) => SIBLING_ENTRY_PATTERN.test(name))
+    .sort((left, right) => {
+      const leftNumber = NUMBERED_ENTRY_PATTERN.exec(left)?.[1];
+      const rightNumber = NUMBERED_ENTRY_PATTERN.exec(right)?.[1];
+      if (leftNumber && rightNumber) {
+        return Number(leftNumber) - Number(rightNumber);
+      }
+      if (leftNumber) return -1;
+      if (rightNumber) return 1;
+      return left.localeCompare(right);
+    });
+}
+
+function extractNamedEntryCredential(
+  value: unknown,
+  path: string,
+  entryName: string,
+): CredentialResolution {
+  const root = objectValue(value);
+  if (!root) return { status: "missing", path };
+  const entry = objectValue(root[entryName]);
+  if (!entry) return { status: "missing", path };
+  const key = [
+    entry.key,
+    entry.apiKey,
+    entry.api_key,
+    entry.access,
+    entry.token,
+  ]
+    .map(usableLiteralSecret)
+    .find((candidate): candidate is string => candidate !== undefined);
+  return key ? { status: "available", key, path } : { status: "invalid", path };
 }
 
 export const opencodeGoAdapter = createOpenCodeGoAdapter();
@@ -478,6 +603,7 @@ function indeterminateFailureFor(
   const fallback = resolved.find(
     ({ name, resolution }) =>
       (name === OPENCODE_GO_CREDENTIAL_SOURCE ||
+        name.startsWith(`${OPENCODE_GO_CREDENTIAL_SOURCE}#`) ||
         name === OPENCODE_GO_DB_CREDENTIAL_SOURCE) &&
       (resolution.status === "invalid" ||
         resolution.status === "error" ||

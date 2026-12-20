@@ -68,8 +68,11 @@ export type ModelsFlags = QuotaFlags & {
  * owned by {@link runAxiCli}; this only interprets the flags that follow.
  * `--full` is accepted by both commands but only consumed by `quota`.
  */
-export function parseFlags(args: string[]): QuotaFlags {
-  const flags = parseCommonFlags(args);
+export function parseFlags(
+  args: string[],
+  defaultProviders?: readonly ProviderId[],
+): QuotaFlags {
+  const flags = parseCommonFlags(args, defaultProviders);
   if (flags.intelligence !== undefined || flags.sort !== undefined) {
     throw new AxiError(
       "--intelligence and --sort are only supported by the models command",
@@ -81,8 +84,14 @@ export function parseFlags(args: string[]): QuotaFlags {
 }
 
 /** Parse flags accepted by the `models` evidence-join command. */
-export function parseModelsFlags(args: string[]): ModelsFlags {
-  const flags = parseCommonFlags(args, MODEL_CATALOG_PROVIDER_IDS);
+export function parseModelsFlags(
+  args: string[],
+  defaultProviders?: readonly ProviderId[],
+): ModelsFlags {
+  const flags = parseCommonFlags(
+    args,
+    defaultProviders ?? MODEL_CATALOG_PROVIDER_IDS,
+  );
   if (flags.allowClaudeInference) {
     throw new AxiError(
       "--allow-claude-inference is only supported by the quota command",
