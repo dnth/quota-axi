@@ -356,6 +356,8 @@ It is generated from `src/skill.ts` as a minimal stub: discovery frontmatter, wh
 | `-h`, `--help`                                                                                                                                               | Print terse [AXI](https://axi.md) help                                                                                 |
 | `-v`, `-V`, `--version`                                                                                                                                      | Print version                                                                                                          |
 
+The default provider scope is every provider listed above, minus any id named in the user config file's `providers.exclude` list. For example, `~/.config/quota-axi/config.json` (or `$XDG_CONFIG_HOME/quota-axi/config.json`) containing `{ "providers": { "exclude": ["devin"] } }` keeps devin out of the default scope of `quota`, `auth`, and `models` - including their `--json`, `--full`, and `--tui` output. Only exact provider ids are honored; a missing, unreadable, or malformed file, or any other value, excludes nothing. An explicit `--provider` scope replaces the default scope and bypasses the preference, so `--provider devin` still reads an excluded provider.
+
 ### Profile-only quota reads
 
 Profile-only mode is accepted only by `quota`, requires exactly one `--provider` selector, and supports only Claude and Codex. Claude requires an explicit nonblank `CLAUDE_CONFIG_DIR`; Codex requires an explicit nonblank `CODEX_HOME`. There is no default-location fallback in this mode, and `--allow-keychain-prompt` and `--allow-claude-inference` are rejected rather than ignored.
@@ -623,7 +625,7 @@ A `quota[]` row whose `runway` is `projected_exhaustion` or `exhausted_now` has 
 
 Two invariants hold for every report:
 
-- **Every requested provider appears at least once**, in `quota[]` or `attention[]`, except providers with positive evidence of absence, which default TOON omits and counts in a help line; `--full` and `--provider` name them. A provider that remains in the report with no `quota[]` row always states its `state.authStatus` - including a positive `usable` - as `(auth <status>)` in its `attention[]` detail. In an account-expanded report a provider is omitted only when every one of its lanes is absent.
+- **Every requested provider appears at least once**, in `quota[]` or `attention[]`, except providers with positive evidence of absence, which default TOON omits and counts in a help line; `--full` and `--provider` name them. A provider that remains in the report with no `quota[]` row always states its `state.authStatus` - including a positive `usable` - as `(auth <status>)` in its `attention[]` detail. In an account-expanded report a provider is omitted only when every one of its lanes is absent. A provider kept out of the default scope by [`providers.exclude`](#flags) is not requested and never appears.
 - **`quota[]` rows stay in provider-declaration order**, never sorted by any metric. A compact table with a `spendPriority` column must never read as a published ranking.
 
 The omission help line sits after any situational advice and before the tier hint:

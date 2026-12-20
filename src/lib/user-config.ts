@@ -1,14 +1,19 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { isProviderId } from "../providers/index.js";
 import type { TuiShow } from "../tui.js";
+import type { ProviderId } from "../types.js";
 import { readJsonFile } from "./fs.js";
 
 /**
  * The user-level quota-axi configuration file:
  * `$XDG_CONFIG_HOME/quota-axi/config.json`, or `~/.config/quota-axi/config.json`
- * when `XDG_CONFIG_HOME` is unset. It holds human preferences only, so nothing
- * an agent reads from quota-axi ever depends on it.
+ * when `XDG_CONFIG_HOME` is unset. It holds user preferences: `tui.show`
+ * changes only the human `--tui` view, while `providers.exclude` narrows the
+ * default provider scope every command starts from, so it is honored by the
+ * agent-facing surfaces too. Exclusion never touches credentials or readings;
+ * it only keeps the named providers out of what a default run asks about.
  */
 export function userConfigFilePath(
   environment: Record<string, string | undefined> = process.env,
@@ -86,4 +91,27 @@ function canonicalPath(path: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Providers the user keeps out of every command's default scope,
+ * `providers.exclude` in the user config file. Only exact known provider ids
+ * are honored, in first-seen order: a missing, unreadable, or malformed file,
+ * a non-array value, and unknown, repeated, or non-string entries exclude
+ * nothing extra. An explicit `--provider` scope bypasses the preference, so
+ * naming an excluded provider still reads it.
+ */
+export function readExcludedProviders(
+  file: string = userConfigFilePath(),
+): ProviderId[] {
+  const config = readJsonFile(file);
+  const providers = isRecord(config) ? config.providers : undefined;
+  const exclude = isRecord(providers) ? providers.exclude : undefined;
+  if (!Array.isArray(exclude)) return [];
+  const excluded: ProviderId[] = [];
+  for (const value of exclude) {
+    if (typeof value !== "string" || !isProviderId(value)) continue;
+    if (!excluded.includes(value)) excluded.push(value);
+  }
+  return excluded;
 }

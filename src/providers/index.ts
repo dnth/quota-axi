@@ -58,6 +58,6 @@ export function parseProviders(value: string | undefined): ProviderId[] {
   return [...new Set(providers)] as ProviderId[];
 }
 
-function isProviderId(value: string): value is ProviderId {
+export function isProviderId(value: string): value is ProviderId {
   return PROVIDER_IDS.includes(value as ProviderId);
 }

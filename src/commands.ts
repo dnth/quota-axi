@@ -27,6 +27,7 @@ import { withQuotaSemantics } from "./interpretation.js";
 import { createModelsResponse, MODEL_CATALOG_PROVIDER_IDS } from "./models.js";
 import { providerPresence } from "./lib/source-attempts.js";
 import {
+  readExcludedProviders,
   readTuiAccountLabels,
   readTuiShowPreference,
 } from "./lib/user-config.js";
@@ -56,6 +57,7 @@ import {
   type TuiTheme,
 } from "./tui.js";
 import { scrollHint } from "./tui-viewport.js";
+import { PROVIDER_IDS } from "./types.js";
 import type {
   AuthProviderReport,
   ProviderId,
@@ -70,12 +72,22 @@ export type QuotaContext = {
 
 const DEFAULT_REFRESH_SECONDS = 300;
 
+/**
+ * The default provider scope a command starts from: the given ids minus the
+ * user's `providers.exclude` list, preserving declaration order. An explicit
+ * `--provider` scope bypasses the preference, so naming a provider reads it.
+ */
+function defaultProviderScope(ids: readonly ProviderId[]): ProviderId[] {
+  const excluded = new Set(readExcludedProviders());
+  return excluded.size === 0 ? [...ids] : ids.filter((id) => !excluded.has(id));
+}
+
 export async function quotaCommand(
   args: string[],
   context: QuotaContext | undefined,
 ): Promise<string> {
   const binPath = context?.binPath ?? "quota-axi";
-  const flags = parseFlags(args);
+  const flags = parseFlags(args, defaultProviderScope(PROVIDER_IDS));
   validateProfileOnly(flags);
   validateClaudeInference(flags);
   validateCodexHomes(flags.providers, flags.profileOnly);
@@ -322,7 +334,10 @@ export async function modelsCommand(
   context: QuotaContext | undefined,
 ): Promise<string> {
   const binPath = context?.binPath ?? "quota-axi";
-  const flags = parseModelsFlags(args);
+  const flags = parseModelsFlags(
+    args,
+    defaultProviderScope(MODEL_CATALOG_PROVIDER_IDS),
+  );
   const options: ProviderOptions = {
     allowKeychainPrompt: flags.allowKeychainPrompt,
     refreshCredentials: !flags.noCredentialRefresh,
@@ -347,7 +362,7 @@ export async function authCommand(
   context: QuotaContext | undefined,
 ): Promise<string> {
   const binPath = context?.binPath ?? "quota-axi";
-  const flags = parseFlags(args);
+  const flags = parseFlags(args, defaultProviderScope(PROVIDER_IDS));
   if (flags.allowClaudeInference) {
     throw new AxiError(
       "--allow-claude-inference is only supported by the quota command",

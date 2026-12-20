@@ -16,6 +16,7 @@ import { usableLiteralSecret } from "../lib/secret.js";
 import type {
   AuthProviderReport,
   AuthSourceReport,
+  ProviderAccount,
   ProviderAdapter,
   ProviderQuota,
   ProviderStatus,
@@ -53,6 +54,15 @@ const DEADLINE_MS = 15_000;
 const FIVE_HOURS_SECONDS = 18_000;
 /** Plan-declared weekly cap: $30 per week. */
 const WEEK_SECONDS = 7 * 24 * 60 * 60;
+
+/** The primary entry, and the sibling entries that carry extra subscriptions. */
+const PRIMARY_ENTRY = "opencode-go";
+/**
+ * `opencode-go-2`, `opencode-go-work`, ... Lowercase, because quota-axi's lane
+ * identity rule (`accountsFor`) accepts only `[a-z0-9:_-]` account keys.
+ */
+const SIBLING_ENTRY_PATTERN = /^opencode-go-[a-z0-9][a-z0-9_-]*$/;
+const NUMBERED_ENTRY_PATTERN = /^opencode-go-(\d+)$/;
 
 export type CredentialResolution =
   | { status: "available"; key: string; path: string }
@@ -257,9 +267,114 @@ export function createOpenCodeGoAdapter(
   return {
     id: "opencode-go",
     label: LABEL,
+    discoverAccounts: () => discoverOpenCodeGoAccounts(dependencies),
     fetchQuota: () => fetchQuota(dependencies),
     inspectAuth: () => inspectAuth(dependencies),
   };
+}
+
+/**
+ * Extra OpenCode Go subscriptions are sibling entries in the same store:
+ * `opencode-go-2`, `opencode-go-work`, ... beside the primary `opencode-go`.
+ * Every usable entry becomes one lane, so the primary may be renamed away and
+ * a lone sibling still reports; an entry that repeats a key already used is
+ * dropped (one subscription is never two lanes), and an entry with no usable
+ * key is skipped rather than failing the report. Only a store that offers
+ * nothing but the primary entry keeps the legacy single lane.
+ */
+async function discoverOpenCodeGoAccounts(
+  dependencies: Dependencies,
+): Promise<ProviderAccount[] | undefined> {
+  if (
+    !dependencies.credentialSources.some(
+      ({ name }) => name === OPENCODE_GO_CREDENTIAL_SOURCE,
+    )
+  ) {
+    return undefined;
+  }
+  const path = opencodeGoAuthFilePath();
+  const result = readJsonFileResult(path);
+  if (result.status !== "success") return undefined;
+  const names = opencodeGoSiblingEntryNames(result.value);
+  if (
+    names.length === 0 ||
+    (names.length === 1 && names[0] === PRIMARY_ENTRY)
+  ) {
+    return undefined;
+  }
+  const piSources = dependencies.credentialSources.filter(
+    ({ name }) => name === PI_OPENCODE_GO_SOURCE,
+  );
+  const lanes: ProviderAccount[] = [];
+  const seenKeys = new Set<string>();
+  for (const name of names) {
+    const resolution = extractNamedEntryCredential(result.value, path, name);
+    if (resolution.status !== "available") continue;
+    if (seenKeys.has(resolution.key)) continue;
+    seenKeys.add(resolution.key);
+    const entrySource: NamedOpenCodeGoCredentialSource = {
+      name: `${OPENCODE_GO_CREDENTIAL_SOURCE}#${name}`,
+      source: createJsonCredentialSource(
+        () => opencodeGoAuthFilePath(),
+        (value, filePath) => extractNamedEntryCredential(value, filePath, name),
+      ),
+    };
+    const laneDependencies: Dependencies = {
+      ...dependencies,
+      credentialSources:
+        lanes.length === 0 ? [...piSources, entrySource] : [entrySource],
+    };
+    lanes.push({
+      accountKey: name,
+      fetchQuota: () => fetchQuota(laneDependencies),
+      inspectAuth: () => inspectAuth(laneDependencies),
+    });
+  }
+  return lanes.length > 0 ? lanes : undefined;
+}
+
+/** Entry names to read as subscriptions: primary first, then the siblings. */
+function opencodeGoSiblingEntryNames(value: unknown): string[] {
+  const root = objectValue(value);
+  if (!root) return [];
+  return Object.keys(root)
+    .filter(
+      (name) => name === PRIMARY_ENTRY || SIBLING_ENTRY_PATTERN.test(name),
+    )
+    .sort((left, right) => {
+      if (left === PRIMARY_ENTRY || right === PRIMARY_ENTRY) {
+        return left === right ? 0 : left === PRIMARY_ENTRY ? -1 : 1;
+      }
+      const leftNumber = NUMBERED_ENTRY_PATTERN.exec(left)?.[1];
+      const rightNumber = NUMBERED_ENTRY_PATTERN.exec(right)?.[1];
+      if (leftNumber && rightNumber) {
+        return Number(leftNumber) - Number(rightNumber);
+      }
+      if (leftNumber) return -1;
+      if (rightNumber) return 1;
+      return left.localeCompare(right);
+    });
+}
+
+function extractNamedEntryCredential(
+  value: unknown,
+  path: string,
+  entryName: string,
+): CredentialResolution {
+  const root = objectValue(value);
+  if (!root) return { status: "missing", path };
+  const entry = objectValue(root[entryName]);
+  if (!entry) return { status: "missing", path };
+  const key = [
+    entry.key,
+    entry.apiKey,
+    entry.api_key,
+    entry.access,
+    entry.token,
+  ]
+    .map(usableLiteralSecret)
+    .find((candidate): candidate is string => candidate !== undefined);
+  return key ? { status: "available", key, path } : { status: "invalid", path };
 }
 
 export const opencodeGoAdapter = createOpenCodeGoAdapter();
