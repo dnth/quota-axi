@@ -55,7 +55,7 @@ const FIVE_HOURS_SECONDS = 18_000;
 /** Plan-declared weekly cap: $30 per week. */
 const WEEK_SECONDS = 7 * 24 * 60 * 60;
 
-/** The primary entry, and the sibling entries that carry extra subscriptions. */
+/** The primary lane key, and the sibling entries that carry extra subscriptions. */
 const PRIMARY_ENTRY = "opencode-go";
 /**
  * `opencode-go-2`, `opencode-go-work`, ... Lowercase, because quota-axi's lane
@@ -275,12 +275,15 @@ export function createOpenCodeGoAdapter(
 
 /**
  * Extra OpenCode Go subscriptions are sibling entries in the same store:
- * `opencode-go-2`, `opencode-go-work`, ... beside the primary `opencode-go`.
- * Every usable entry becomes one lane, so the primary may be renamed away and
- * a lone sibling still reports; an entry that repeats a key already used is
- * dropped (one subscription is never two lanes), and an entry with no usable
- * key is skipped rather than failing the report. Only a store that offers
- * nothing but the primary entry keeps the legacy single lane.
+ * `opencode-go-2`, `opencode-go-work`, ... beside the primary credential.
+ * The primary lane keeps the full legacy source chain (Pi when opted in, the
+ * OpenCode 2.x database, then `auth.json`'s `opencode-go` / `opencode` entry)
+ * and is left out only when every one of those sources is missing, so a lone
+ * renamed sibling still reports. Each sibling lane reads only its own entry.
+ * A sibling that repeats a key already used is dropped (one subscription is
+ * never two lanes), and a sibling with no usable key is skipped rather than
+ * failing the report. A store with no usable sibling keeps the legacy single
+ * lane.
  */
 async function discoverOpenCodeGoAccounts(
   dependencies: Dependencies,
@@ -296,55 +299,62 @@ async function discoverOpenCodeGoAccounts(
   const result = readJsonFileResult(path);
   if (result.status !== "success") return undefined;
   const names = opencodeGoSiblingEntryNames(result.value);
-  if (
-    names.length === 0 ||
-    (names.length === 1 && names[0] === PRIMARY_ENTRY)
-  ) {
-    return undefined;
-  }
-  const piSources = dependencies.credentialSources.filter(
-    ({ name }) => name === PI_OPENCODE_GO_SOURCE,
+  if (names.length === 0) return undefined;
+  const primaryResolutions = await Promise.all(
+    dependencies.credentialSources.map(({ source }) => resolveSafely(source)),
   );
-  const lanes: ProviderAccount[] = [];
   const seenKeys = new Set<string>();
+  for (const resolution of primaryResolutions) {
+    if (resolution.status === "available") seenKeys.add(resolution.key);
+  }
+  const siblings: ProviderAccount[] = [];
   for (const name of names) {
     const resolution = extractNamedEntryCredential(result.value, path, name);
     if (resolution.status !== "available") continue;
     if (seenKeys.has(resolution.key)) continue;
     seenKeys.add(resolution.key);
-    const entrySource: NamedOpenCodeGoCredentialSource = {
-      name: `${OPENCODE_GO_CREDENTIAL_SOURCE}#${name}`,
-      source: createJsonCredentialSource(
-        () => opencodeGoAuthFilePath(),
-        (value, filePath) => extractNamedEntryCredential(value, filePath, name),
-      ),
-    };
     const laneDependencies: Dependencies = {
       ...dependencies,
-      credentialSources:
-        lanes.length === 0 ? [...piSources, entrySource] : [entrySource],
+      credentialSources: [
+        {
+          name: `${OPENCODE_GO_CREDENTIAL_SOURCE}#${name}`,
+          source: createJsonCredentialSource(
+            () => opencodeGoAuthFilePath(),
+            (value, filePath) =>
+              extractNamedEntryCredential(value, filePath, name),
+          ),
+        },
+      ],
     };
-    lanes.push({
+    siblings.push({
       accountKey: name,
       fetchQuota: () => fetchQuota(laneDependencies),
       inspectAuth: () => inspectAuth(laneDependencies),
     });
   }
-  return lanes.length > 0 ? lanes : undefined;
+  if (siblings.length === 0) return undefined;
+  const primaryPresent = primaryResolutions.some(
+    ({ status }) => status !== "missing",
+  );
+  return primaryPresent
+    ? [
+        {
+          accountKey: PRIMARY_ENTRY,
+          fetchQuota: () => fetchQuota(dependencies),
+          inspectAuth: () => inspectAuth(dependencies),
+        },
+        ...siblings,
+      ]
+    : siblings;
 }
 
-/** Entry names to read as subscriptions: primary first, then the siblings. */
+/** Sibling entry names, numbered ones first, then the rest in lexical order. */
 function opencodeGoSiblingEntryNames(value: unknown): string[] {
   const root = objectValue(value);
   if (!root) return [];
   return Object.keys(root)
-    .filter(
-      (name) => name === PRIMARY_ENTRY || SIBLING_ENTRY_PATTERN.test(name),
-    )
+    .filter((name) => SIBLING_ENTRY_PATTERN.test(name))
     .sort((left, right) => {
-      if (left === PRIMARY_ENTRY || right === PRIMARY_ENTRY) {
-        return left === right ? 0 : left === PRIMARY_ENTRY ? -1 : 1;
-      }
       const leftNumber = NUMBERED_ENTRY_PATTERN.exec(left)?.[1];
       const rightNumber = NUMBERED_ENTRY_PATTERN.exec(right)?.[1];
       if (leftNumber && rightNumber) {
@@ -593,6 +603,7 @@ function indeterminateFailureFor(
   const fallback = resolved.find(
     ({ name, resolution }) =>
       (name === OPENCODE_GO_CREDENTIAL_SOURCE ||
+        name.startsWith(`${OPENCODE_GO_CREDENTIAL_SOURCE}#`) ||
         name === OPENCODE_GO_DB_CREDENTIAL_SOURCE) &&
       (resolution.status === "invalid" ||
         resolution.status === "error" ||

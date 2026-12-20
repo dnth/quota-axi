@@ -478,6 +478,16 @@ That Pi lane keeps its own reading when fresh, and shows the native reading when
 A proven sign-out retires only cached Codex snapshots whose stored account identity matches the rejected credential; a native login that coalesces into a Pi lane no longer removes the shared `codex-home` slot by name, so another account's snapshot cannot be discarded.
 `--profile-only` still reads one native Codex file and never opens Pi auth.
 
+### OpenCode Go subscriptions
+
+OpenCode Go reads extra subscriptions from sibling entries in the OpenCode `auth.json`: `opencode-go-<name>`, where `<name>` starts with a lowercase letter or digit and uses only `[a-z0-9_-]`; any other entry name, such as `opencode-go-Work`, is ignored.
+With no usable sibling, OpenCode Go keeps its single lane and no `accountKey`.
+Once a sibling is usable, the primary lane is keyed `opencode-go` and keeps the full [credential chain](#provider-credential-sources): opted-in Pi, then `opencode:opencode.db`, then `auth.json`'s `opencode-go` entry with `opencode` fallback.
+The primary lane is left out only when every source in that chain is missing, so a lone renamed sibling still reports.
+Each sibling lane reads only its own entry, as source `opencode:auth.json#<entry>`, and is keyed by the entry name.
+Siblings follow the primary lane: numbered entries (`opencode-go-2`, `opencode-go-3`, ...) in numeric order, then the rest in lexical order.
+A sibling whose key matches a key any primary source holds, or an earlier sibling's key, is the same subscription and is dropped; a sibling with no usable key is skipped.
+
 ### Codex homes
 
 Codex home lanes are opt-in. When `QUOTA_AXI_CODEX_HOMES` is absent, blank, or lists no entry, quota-axi keeps the existing single selected-home behavior.

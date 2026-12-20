@@ -3,7 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fetchAccountQuotas } from "../../src/providers/accounts.js";
-import { createOpenCodeGoAdapter } from "../../src/providers/opencode-go.js";
+import {
+  createOpenCodeGoAdapter,
+  createOpencodeGoAuthCredentialSource,
+  OPENCODE_GO_CREDENTIAL_SOURCE,
+  OPENCODE_GO_DB_CREDENTIAL_SOURCE,
+  PI_OPENCODE_GO_SOURCE,
+  type NamedOpenCodeGoCredentialSource,
+} from "../../src/providers/opencode-go.js";
 
 const OPTIONS = { allowKeychainPrompt: false, refreshCredentials: false };
 
@@ -47,6 +54,28 @@ function usageFetch(
       }),
       { status: 200 },
     );
+  };
+}
+
+/** A stand-in for the database or Pi source that holds this key. */
+function fixedSource(
+  name: string,
+  key: string,
+): NamedOpenCodeGoCredentialSource {
+  const path = `/synthetic/${name}`;
+  return {
+    name,
+    source: {
+      resolve: () => ({ status: "available", key, path }),
+      inspect: () => ({ status: "available", path }),
+    },
+  };
+}
+
+function authJsonSource(): NamedOpenCodeGoCredentialSource {
+  return {
+    name: OPENCODE_GO_CREDENTIAL_SOURCE,
+    source: createOpencodeGoAuthCredentialSource(),
   };
 }
 
@@ -118,10 +147,7 @@ describe("OpenCode Go subscription lanes", () => {
       fetch: usageFetch({ "key-primary": 21 }),
     });
 
-    const accounts = await adapter.discoverAccounts?.();
-    expect(accounts?.map((account) => account.accountKey)).toEqual([
-      "opencode-go",
-    ]);
+    expect(await adapter.discoverAccounts?.()).toBeUndefined();
     expect(await fetchAccountQuotas(adapter, OPTIONS)).toHaveLength(1);
   });
 
@@ -131,10 +157,7 @@ describe("OpenCode Go subscription lanes", () => {
       fetch: usageFetch({ "key-primary": 21 }),
     });
 
-    const accounts = await adapter.discoverAccounts?.();
-    expect(accounts?.map((account) => account.accountKey)).toEqual([
-      "opencode-go",
-    ]);
+    expect(await adapter.discoverAccounts?.()).toBeUndefined();
     expect(await fetchAccountQuotas(adapter, OPTIONS)).toHaveLength(1);
   });
 
@@ -169,5 +192,81 @@ describe("OpenCode Go subscription lanes", () => {
     expect(reports).toHaveLength(1);
     expect(reports[0]?.state.status).toBe("fresh");
     expect(reports[0]?.accountKeys).toEqual(["opencode-go-dnth"]);
+  });
+  it("keeps the database login as the primary lane beside a sibling", async () => {
+    store({ "opencode-go": "key-stale", "opencode-go-work": "key-work" });
+    const adapter = createOpenCodeGoAdapter({
+      credentialSources: [
+        fixedSource(OPENCODE_GO_DB_CREDENTIAL_SOURCE, "key-db"),
+        authJsonSource(),
+      ],
+      fetch: usageFetch({ "key-db": 21, "key-work": 64 }),
+    });
+
+    const reports = await fetchAccountQuotas(adapter, OPTIONS);
+
+    expect(reports.map((report) => report.accountKey)).toEqual([
+      "opencode-go",
+      "opencode-go-work",
+    ]);
+    expect(reports.map((report) => report.state.status)).toEqual([
+      "fresh",
+      "fresh",
+    ]);
+    expect(
+      reports.map((report) => report.windows[0]?.percentRemaining),
+    ).toEqual([79, 36]);
+  });
+
+  it("keeps the opted-in Pi entry on the primary lane, not the sibling", async () => {
+    store({ "opencode-go-work": "key-work" });
+    const adapter = createOpenCodeGoAdapter({
+      credentialSources: [
+        fixedSource(PI_OPENCODE_GO_SOURCE, "key-pi"),
+        authJsonSource(),
+      ],
+      fetch: usageFetch({ "key-pi": 21, "key-work": 64 }),
+    });
+
+    const reports = await fetchAccountQuotas(adapter, OPTIONS);
+
+    expect(reports.map((report) => report.accountKey)).toEqual([
+      "opencode-go",
+      "opencode-go-work",
+    ]);
+    expect(
+      reports.map((report) => report.windows[0]?.percentRemaining),
+    ).toEqual([79, 36]);
+  });
+
+  it("drops a sibling that repeats the database key", async () => {
+    store({ "opencode-go-work": "key-db" });
+    const adapter = createOpenCodeGoAdapter({
+      credentialSources: [
+        fixedSource(OPENCODE_GO_DB_CREDENTIAL_SOURCE, "key-db"),
+        authJsonSource(),
+      ],
+      fetch: usageFetch({ "key-db": 21 }),
+    });
+
+    expect(await adapter.discoverAccounts?.()).toBeUndefined();
+    expect(await fetchAccountQuotas(adapter, OPTIONS)).toHaveLength(1);
+  });
+
+  it("keeps the legacy opencode entry on the primary lane", async () => {
+    store({ opencode: "key-legacy", "opencode-go-2": "key-second" });
+    const adapter = createOpenCodeGoAdapter({
+      fetch: usageFetch({ "key-legacy": 21, "key-second": 64 }),
+    });
+
+    const reports = await fetchAccountQuotas(adapter, OPTIONS);
+
+    expect(reports.map((report) => report.accountKey)).toEqual([
+      "opencode-go",
+      "opencode-go-2",
+    ]);
+    expect(
+      reports.map((report) => report.windows[0]?.percentRemaining),
+    ).toEqual([79, 36]);
   });
 });
