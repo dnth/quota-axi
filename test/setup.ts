@@ -64,11 +64,14 @@ delete process.env.QUOTA_AXI_SNAPSHOT;
 // A host that exports its Claude profile list would otherwise turn every
 // Claude read into several lanes; profile tests opt in themselves.
 delete process.env.QUOTA_AXI_CLAUDE_PROFILES;
+delete process.env.QUOTA_AXI_CLAUDE_PROFILES_ONLY;
 // The same applies to a host that exports its Codex home list.
 delete process.env.QUOTA_AXI_CODEX_HOMES;
 // A host that opts OpenCode Go into Pi auth would read the developer's real
 // Pi store; Pi opt-in tests set the flag themselves.
 delete process.env.QUOTA_AXI_OPENCODE_GO_PI_AUTH;
+// Magpie tests opt in with an explicit config file.
+process.env.QUOTA_AXI_MAGPIE_CONFIG = "";
 // Theme tests inject the OS probe and opt in themselves; never inherit a
 // system-theme request that would read the developer's appearance settings.
 delete process.env.QUOTA_AXI_THEME;
