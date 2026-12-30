@@ -1,3 +1,4 @@
+import { isAccountKey } from "../types.js";
 import type {
   AuthProviderReport,
   ProviderAccount,
@@ -37,10 +38,7 @@ async function accountsFor(
   if (!accounts?.length) return undefined;
   const keys = new Set<string>();
   const usable = accounts.filter((account) => {
-    if (
-      !/^[a-z0-9][a-z0-9:_-]{0,95}$/.test(account.accountKey) ||
-      keys.has(account.accountKey)
-    )
+    if (!isAccountKey(account.accountKey) || keys.has(account.accountKey))
       return false;
     keys.add(account.accountKey);
     return true;
@@ -81,9 +79,8 @@ export async function fetchAccountQuotas(
     if (report) readings.push({ account, report });
   }
   for (const { account, report } of readings) {
-    if (accounts.length > 1) {
+    if (accounts.length > 1 || account.retainAccountKey) {
       report.accountKey = account.accountKey;
-      // A sole lane keeps the legacy keyless shape, so it names no locator.
       if (account.locator) report.accountLocator = { ...account.locator };
     }
     report.accountKeys = coveredAccountKeys(
@@ -112,12 +109,21 @@ export function coveredAccountKeys(
   return keys;
 }
 
+/**
+ * `omit` sees the credential keys a quota row for the same lane would cover,
+ * so a caller drops the same native accounts from auth as from quota. Those
+ * keys are a matching aid only and are not published.
+ */
 export async function inspectAccountAuth(
   adapter: ProviderAdapter,
   options: ProviderOptions,
+  omit: (report: AuthProviderReport) => boolean = () => false,
 ): Promise<AuthProviderReport[]> {
   const accounts = await accountsFor(adapter, options, "auth");
-  if (!accounts) return [await adapter.inspectAuth(options)];
+  if (!accounts) {
+    const { accountKeys, ...report } = await adapter.inspectAuth(options);
+    return omit({ ...report, accountKeys }) ? [] : [report];
+  }
   const reports: AuthProviderReport[] = [];
   for (const account of accounts) {
     let report: AuthProviderReport;
@@ -131,14 +137,15 @@ export async function inspectAccountAuth(
         ],
       };
     }
-    reports.push(
-      accounts.length === 1
+    const { accountKeys, ...published } =
+      accounts.length === 1 && !account.retainAccountKey
         ? report
         : {
             ...report,
             accountKey: account.accountKey,
-          },
-    );
+          };
+    const covered = coveredAccountKeys(account.accountKey, accountKeys);
+    if (!omit({ ...published, accountKeys: covered })) reports.push(published);
   }
   return reports;
 }
